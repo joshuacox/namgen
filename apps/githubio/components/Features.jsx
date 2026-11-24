@@ -5,6 +5,12 @@ import React from 'react';
 export default function Features() {
   const features = [
     {
+      icon: '🔮',
+      title: 'Namespace & Naming Oracle (--oracle-pool)',
+      description:
+        'Synthesize brand candidates across 5 lexical archetypes (hybrid C++17 + local Ollama/OpenAI), then sweep live DNS/RDAP/WHOIS (10 TLDs), GitHub, npm, PyPI, Crates, Homebrew, Docker Hub, Steam, App Store, and offline USPTO CSV trademarks.',
+    },
+    {
       icon: '🛡️',
       title: 'Zero Heap Allocation Engine',
       description:

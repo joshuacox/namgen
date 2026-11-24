@@ -3,6 +3,7 @@
 import React from 'react';
 import Navbar from '../components/Navbar';
 import Hero from '../components/Hero';
+import OracleShowcase from '../components/OracleShowcase';
 import Playground from '../components/Playground';
 import WorldbuilderBoard from '../components/WorldbuilderBoard';
 import WebTerminal from '../components/WebTerminal';
@@ -20,6 +21,7 @@ export default function HomePage() {
       <Navbar />
       <main className="flex-grow">
         <Hero />
+        <OracleShowcase />
         <Playground />
         <WorldbuilderBoard />
         <WebTerminal />

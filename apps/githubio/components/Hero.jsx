@@ -22,7 +22,7 @@ export default function Hero() {
         {/* Release Tag */}
         <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs sm:text-sm font-medium bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 mb-6 shadow-inner">
           <span className="flex h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-          <span>v2.0 Released: 100% C++17 Conversion Complete</span>
+          <span>v2.0 • 917 C++17 Generators + Namespace Naming Oracle</span>
         </div>
 
         {/* Main Heading */}
@@ -32,7 +32,7 @@ export default function Hero() {
 
         {/* Subtitle */}
         <p className="mt-6 text-lg sm:text-xl text-slate-300 max-w-3xl mx-auto font-normal leading-relaxed">
-          <strong className="text-white font-semibold">namgen</strong> is a high-performance command-line generator written in pure modern C++17. Combine customizable adjective and noun wordlists with custom casing, or invoke any of the <span className="text-emerald-400 font-semibold">917 built-in procedural generators</span> spanning 40 fantasy, sci-fi, historical, and gaming universes.
+          <strong className="text-white font-semibold">namgen</strong> pairs a zero-allocation C++17 engine of <span className="text-emerald-400 font-semibold">917 procedural generators</span> across 40 universes with our private <span className="text-indigo-300 font-semibold">Namespace Naming Oracle</span>—helping startups, indie studios, and developers discover and verify unclaimed domains, package registries, and trademarks right from their laptop.
         </p>
 
         {/* Metrics Grid */}
@@ -88,6 +88,12 @@ export default function Hero() {
 
         {/* CTA Buttons */}
         <div className="mt-6 flex flex-wrap items-center justify-center gap-4">
+          <a
+            href="#oracle"
+            className="inline-flex items-center gap-2 px-6 py-3 rounded-xl text-sm font-semibold bg-indigo-500 hover:bg-indigo-400 text-white transition-all shadow-lg shadow-indigo-500/25"
+          >
+            <span>🔮 Try Naming Oracle</span>
+          </a>
           <a
             href="#simulator"
             className="inline-flex items-center gap-2 px-6 py-3 rounded-xl text-sm font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition-all shadow-lg shadow-emerald-500/20"

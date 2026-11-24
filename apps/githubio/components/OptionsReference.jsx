@@ -104,6 +104,36 @@ export default function OptionsReference() {
       description: 'Display usage instructions and dynamically enumerate all 917 procedural generators.',
       defaultVal: '—',
     },
+    {
+      flags: '--oracle-pool',
+      description: 'Synthesize multi-archetype brand candidate pools across the 5 Oracle archetypes.',
+      defaultVal: 'false',
+    },
+    {
+      flags: '--blend, --portmanteau',
+      description: 'Synthesize portmanteau blends from --keywords or active generators.',
+      defaultVal: 'false',
+    },
+    {
+      flags: '--keywords LIST',
+      description: 'Comma-separated seed keywords for --synthesize, --blend, and --oracle-pool.',
+      defaultVal: 'None',
+    },
+    {
+      flags: '--syllables N | MIN-MAX',
+      description: 'Filter outputs by exact syllable count or inclusive range (e.g. 2-3).',
+      defaultVal: 'Any',
+    },
+    {
+      flags: '--alliterate, --with-lore',
+      description: 'Require matching initial sounds or append procedurally generated lore epithets.',
+      defaultVal: 'false',
+    },
+    {
+      flags: '--serve [ADDR:PORT]',
+      description: 'Run the embedded zero-dependency HTTP REST API daemon.',
+      defaultVal: '127.0.0.1:8080',
+    },
   ];
 
   const envOptions = [

@@ -3,9 +3,23 @@
 import React, { useState } from 'react';
 
 export default function Installation() {
-  const [activeTab, setActiveTab] = useState('make'); // 'make' | 'curl' | 'cmake' | 'direct' | 'test'
+  const [activeTab, setActiveTab] = useState('make'); // 'make' | 'oracle' | 'curl' | 'cmake' | 'direct' | 'wasm' | 'test'
 
   const snippets = {
+    oracle: `# Local Namespace Naming Oracle, DM Command Center & Desktop App
+git clone https://github.com/joshuacox/namgen.git
+cd namgen
+pnpm install
+
+# Launch the private local web app (Naming Oracle at http://localhost:6264/oracle)
+pnpm run dev
+
+# Or launch the cross-platform Electron Desktop App
+pnpm run build:web && pnpm run dev:electron
+
+# Or generate Oracle pools directly from the pure C++17 CLI:
+./namgen --oracle-pool --keywords "rune,vault,codex" --syllables 2-3 -c 50 --json
+./namgen --blend --keywords "deck,spell,arena" -c 20`,
     curl: `# One-liner installer (downloads, builds, and installs binary & assets)
 curl -s https://raw.githubusercontent.com/joshuacox/namgen/refs/heads/main/scripts/install.sh | sh`,
     make: `# 1. Clone the repository
@@ -89,6 +103,17 @@ bash test/tester.sh`,
               }`}
             >
               Parallel Make (Recommended)
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('oracle')}
+              className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all ${
+                activeTab === 'oracle'
+                  ? 'bg-indigo-500 text-white shadow'
+                  : 'bg-slate-900 text-indigo-300 border border-indigo-500/30 hover:text-white'
+              }`}
+            >
+              🔮 Naming Oracle &amp; Local App
             </button>
             <button
               type="button"

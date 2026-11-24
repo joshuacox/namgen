@@ -26,7 +26,8 @@ export default function Navbar() {
           </div>
 
           {/* Desktop Nav */}
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-300">
+          <nav className="hidden md:flex items-center gap-5 text-sm font-medium text-slate-300">
+            <a href="#oracle" className="text-indigo-300 hover:text-indigo-200 transition-colors flex items-center gap-1 font-semibold"><span>🔮</span> Naming Oracle</a>
             <a href="#simulator" className="hover:text-emerald-400 transition-colors">Simulator</a>
             <a href="#worldbuilder" className="hover:text-emerald-400 transition-colors flex items-center gap-1"><span>🎲</span> DM Studio</a>
             <a href="#terminal" className="hover:text-emerald-400 transition-colors">Web Terminal</a>
@@ -72,6 +73,13 @@ export default function Navbar() {
         {/* Mobile dropdown */}
         {mobileMenuOpen && (
           <div className="md:hidden py-4 border-t border-slate-800 space-y-2">
+            <a
+              href="#oracle"
+              onClick={() => setMobileMenuOpen(false)}
+              className="block px-3 py-2 rounded-md text-base font-medium text-indigo-300 hover:text-indigo-200 hover:bg-slate-800 flex items-center gap-1.5"
+            >
+              <span>🔮</span> Naming Oracle
+            </a>
             <a
               href="#simulator"
               onClick={() => setMobileMenuOpen(false)}
