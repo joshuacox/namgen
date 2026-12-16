@@ -1,6 +1,6 @@
 {
   "name": "@namgen/electron",
-  "version": "1.0.0",
+  "version": "2.1.0",
   "description": "Cross-platform desktop application for namgen DM Command Center and Namespace Oracle",
   "author": "Joshua Cox",
   "main": "main.js",
@@ -42,12 +42,16 @@
       {
         "from": "../web/.next",
         "to": "web/.next",
-        "filter": ["**/*"]
+        "filter": [
+          "**/*"
+        ]
       },
       {
         "from": "../web/public",
         "to": "web/public",
-        "filter": ["**/*"]
+        "filter": [
+          "**/*"
+        ]
       },
       {
         "from": "../web/package.json",
@@ -60,12 +64,16 @@
       {
         "from": "../../namgen",
         "to": "bin/namgen",
-        "filter": ["*"]
+        "filter": [
+          "*"
+        ]
       },
       {
         "from": "../../namgen.exe",
         "to": "bin/namgen.exe",
-        "filter": ["*"]
+        "filter": [
+          "*"
+        ]
       }
     ],
     "linux": {

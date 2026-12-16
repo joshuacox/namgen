@@ -1,6 +1,6 @@
 {
   "name": "@namgen/githubio",
-  "version": "1.0.0",
+  "version": "2.1.0",
   "private": true,
   "scripts": {
     "sync-assets": "node ../../packages/namgen.js/scripts/sync-public-assets.js ./public",
