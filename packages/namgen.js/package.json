@@ -1,6 +1,6 @@
 {
   "name": "namgen.js",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Isomorphic JavaScript and WebAssembly SDK for namgen's 917 procedural name generators, word combinator, and tabletop RPG datasets.",
   "main": "./src/index.js",
   "types": "./index.d.ts",
