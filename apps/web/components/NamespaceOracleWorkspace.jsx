@@ -44,6 +44,174 @@ function statusBadgeClass(status) {
   return 'border-slate-700 bg-slate-800/80 text-slate-400';
 }
 
+function getLetterCount(rec) {
+  return String(rec?.slug || rec?.name || '').replace(/[^a-zA-Z]/g, '').length;
+}
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function parseCsvRow(line) {
+  const fields = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"' && line[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        cur += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      fields.push(cur);
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  fields.push(cur);
+  return fields;
+}
+
+function normalizeImportedRecord(raw) {
+  const name = String(raw?.name || raw?.Name || '').trim();
+  if (!name) return null;
+  const slug = String(raw?.slug || name.toLowerCase().replace(/[^a-z0-9]/g, '')).toLowerCase();
+  const rawReaction = String(raw?.reaction || raw?.Reaction || '').trim().toLowerCase();
+  const reaction =
+    rawReaction.includes('like') || rawReaction === '★'
+      ? 'liked'
+      : rawReaction.includes('pass') || rawReaction === 'dismissed'
+      ? 'passed'
+      : null;
+  return {
+    ...raw,
+    name,
+    slug,
+    archetype: String(raw?.archetype || raw?.Archetype || 'Imported').trim(),
+    score: Number.isFinite(Number(raw?.score)) ? Number(raw.score) : 0,
+    syllables: Number.isFinite(Number(raw?.syllables)) ? Number(raw.syllables) : 0,
+    sigil: String(raw?.sigil || '').trim(),
+    tmProbability: String(raw?.tmProbability || '').trim(),
+    marketSummary: String(raw?.marketSummary || '').trim(),
+    recommendation: String(raw?.recommendation || '').trim(),
+    reaction,
+    note: String(raw?.note || raw?.Notes || raw?.rationale || '').trim(),
+    dns: raw?.dns && typeof raw.dns === 'object' ? raw.dns : {},
+    registries: raw?.registries && typeof raw.registries === 'object' ? raw.registries : {},
+  };
+}
+
+function parseImportedOracleFile(text, filename = '') {
+  const trimmed = String(text || '').trim();
+  if (!trimmed) throw new Error('File is empty.');
+
+  const isJson = filename.toLowerCase().endsWith('.json') || trimmed.startsWith('{') || trimmed.startsWith('[');
+  if (isJson) {
+    const parsed = JSON.parse(trimmed);
+    if (Array.isArray(parsed)) {
+      const results = parsed.map(normalizeImportedRecord).filter(Boolean);
+      const tldSet = new Set();
+      const regSet = new Set();
+      for (const r of results) {
+        Object.keys(r.dns || {}).forEach((k) => tldSet.add(k));
+        Object.keys(r.registries || {}).forEach((k) => regSet.add(k));
+      }
+      return {
+        results,
+        tlds: Array.from(tldSet),
+        registries: Array.from(regSet),
+        conversation: [],
+        runMeta: null,
+      };
+    }
+    if (parsed && Array.isArray(parsed.results)) {
+      const results = parsed.results.map(normalizeImportedRecord).filter(Boolean);
+      const tldSet = new Set(Array.isArray(parsed.tlds) ? parsed.tlds : []);
+      const regSet = new Set(Array.isArray(parsed.registries) ? parsed.registries : []);
+      for (const r of results) {
+        Object.keys(r.dns || {}).forEach((k) => tldSet.add(k));
+        Object.keys(r.registries || {}).forEach((k) => regSet.add(k));
+      }
+      return {
+        results,
+        tlds: Array.from(tldSet),
+        registries: Array.from(regSet),
+        conversation: Array.isArray(parsed.conversation) ? parsed.conversation : [],
+        runMeta: parsed,
+      };
+    }
+    throw new Error('JSON must be an array of candidates or a saved Oracle run object with a "results" array.');
+  }
+
+  // CSV parsing (header-driven)
+  const lines = trimmed.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  if (lines.length < 2) throw new Error('CSV must include a header row and at least one candidate row.');
+  const headers = parseCsvRow(lines[0]).map((h) => h.trim());
+  const detectedTlds = [];
+  const detectedRegs = [];
+
+  for (const h of headers) {
+    if (h.startsWith('.') && h.length > 1) {
+      detectedTlds.push(h.slice(1).toLowerCase());
+    } else if (ALL_REGISTRIES.includes(h.toLowerCase())) {
+      detectedRegs.push(h.toLowerCase());
+    }
+  }
+
+  const results = [];
+  for (let i = 1; i < lines.length; i++) {
+    const cols = parseCsvRow(lines[i]);
+    const row = {};
+    headers.forEach((h, idx) => {
+      row[h] = (cols[idx] ?? '').trim();
+    });
+    const name = row.Name || row.name || '';
+    if (!name) continue;
+    const dns = {};
+    const registriesObj = {};
+    for (const h of headers) {
+      const val = row[h];
+      if (!val || val === 'SKIP') continue;
+      if (h.startsWith('.') && h.length > 1) {
+        dns[h.slice(1).toLowerCase()] = { status: val.toUpperCase() };
+      } else if (ALL_REGISTRIES.includes(h.toLowerCase())) {
+        registriesObj[h.toLowerCase()] = { status: val.toUpperCase() };
+      }
+    }
+    const rec = normalizeImportedRecord({
+      rank: Number(row.Rank || row.rank) || i,
+      score: Number(row.Score || row.score) || 0,
+      name,
+      archetype: row.Archetype || row.archetype || 'Imported',
+      syllables: Number(row.Syllables || row.syllables) || 0,
+      sigil: row.Sigil || row.sigil || '',
+      tmProbability: row.TM_Estimate || row.tmProbability || '',
+      marketSummary: row.Market_Proxy || row.marketSummary || '',
+      recommendation: row.Recommendation || row.recommendation || '',
+      reaction: row.Reaction || row.reaction || null,
+      note: row.Notes || row.notes || row.Note || row.note || '',
+      dns,
+      registries: registriesObj,
+    });
+    if (rec) results.push(rec);
+  }
+
+  return { results, tlds: detectedTlds, registries: detectedRegs, conversation: [], runMeta: null };
+}
+
 function speakWord(word) {
   if (typeof window === 'undefined' || !window.speechSynthesis) return;
   try {
@@ -86,13 +254,29 @@ export default function NamespaceOracleWorkspace({
   const [finalRun, setFinalRun] = useState(null);
   const [history, setHistory] = useState([]);
   const abortRef = useRef(null);
+  const importInputRef = useRef(null);
 
   // Table filter & sort state
   const [searchQuery, setSearchQuery] = useState('');
   const [archFilter, setArchFilter] = useState('ALL');
   const [cleanSweepOnly, setCleanSweepOnly] = useState(false);
   const [comFreeOnly, setComFreeOnly] = useState(false);
+  const [likedOnly, setLikedOnly] = useState(false);
+  const [hidePassed, setHidePassed] = useState(false);
   const [sortBy, setSortBy] = useState('score');
+
+  // Collaborative conversation & suggestion state
+  const [collaboratorName, setCollaboratorName] = useState('Me');
+  const [showCopilot, setShowCopilot] = useState(false);
+  const [conversation, setConversation] = useState([]);
+  const [suggestionInput, setSuggestionInput] = useState('');
+  const [chatInput, setChatInput] = useState('');
+  const [chatCount, setChatCount] = useState(12);
+  const [chatMaxLetters, setChatMaxLetters] = useState(0);
+  const [conversing, setConversing] = useState(false);
+  const [savingSession, setSavingSession] = useState(false);
+  const [editingNoteSlug, setEditingNoteSlug] = useState(null);
+  const chatScrollRef = useRef(null);
 
   useEffect(() => {
     refreshHistory();
@@ -113,6 +297,7 @@ export default function NamespaceOracleWorkspace({
       if (data.run) {
         setFinalRun(data.run);
         setLiveResults(data.run.results || []);
+        setConversation(Array.isArray(data.run.conversation) ? data.run.conversation : []);
         onNotify?.(`Loaded Oracle run: ${data.run.title}`);
       }
     } catch (err) {
@@ -295,24 +480,287 @@ export default function NamespaceOracleWorkspace({
     abortRef.current?.abort();
   }
 
+  const likedCandidates = useMemo(
+    () => liveResults.filter((r) => r.reaction === 'liked'),
+    [liveResults]
+  );
+
+  const passedCandidates = useMemo(
+    () => liveResults.filter((r) => r.reaction === 'passed'),
+    [liveResults]
+  );
+
+  function toggleReaction(slugOrName, targetReaction) {
+    const key = String(slugOrName || '').toLowerCase();
+    setLiveResults((prev) =>
+      prev.map((item) => {
+        const itemKey = String(item.slug || item.name || '').toLowerCase();
+        if (itemKey !== key) return item;
+        const nextReaction = item.reaction === targetReaction ? null : targetReaction;
+        return { ...item, reaction: nextReaction };
+      })
+    );
+  }
+
+  function updateCandidateNote(slugOrName, noteText) {
+    const key = String(slugOrName || '').toLowerCase();
+    setLiveResults((prev) =>
+      prev.map((item) => {
+        const itemKey = String(item.slug || item.name || '').toLowerCase();
+        if (itemKey !== key) return item;
+        return { ...item, note: noteText };
+      })
+    );
+  }
+
+  useEffect(() => {
+    if (chatScrollRef.current) {
+      chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
+    }
+  }, [conversation, conversing]);
+
+  async function handleSaveSession() {
+    if (savingSession || (liveResults.length === 0 && conversation.length === 0)) return;
+    setSavingSession(true);
+    try {
+      const res = await fetch('/api/oracle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'save-session',
+          id: finalRun?.id,
+          title: finalRun?.title || runTitle || 'Collaborative Naming Session',
+          pitch: finalRun?.pitch || pitch,
+          keywords,
+          archetypes,
+          tlds: finalRun?.tlds || tlds,
+          registries: finalRun?.registries || registries,
+          results: liveResults,
+          conversation,
+          aiSummary: finalRun?.aiSummary || '',
+          aiTopPicks: finalRun?.aiTopPicks || [],
+          markdown: finalRun?.markdown || '',
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (data.run) {
+        setFinalRun(data.run);
+        refreshHistory();
+        onNotify?.(`Saved session "${data.run.title}" (${liveResults.length} candidates, ${conversation.length} messages).`);
+      }
+    } catch (err) {
+      onNotify?.(`Failed to save session: ${err?.message || 'error'}`, 'error');
+    } finally {
+      setSavingSession(false);
+    }
+  }
+
+  async function handleConverseOrSuggest({
+    message = '',
+    manualSuggestions = '',
+    generateCount = chatCount,
+    maxLetters = chatMaxLetters,
+    focusLiked = null,
+    userLabel = '',
+  } = {}) {
+    if (conversing || running) return;
+    const trimmedMsg = String(message || '').trim();
+    const trimmedManual = String(manualSuggestions || '').trim();
+    if (!trimmedMsg && !trimmedManual && generateCount <= 0) return;
+
+    setShowCopilot(true);
+    setConversing(true);
+
+    const activeAuthor = collaboratorName.trim() || 'Me';
+    const userDisplay =
+      userLabel ||
+      (trimmedManual && !trimmedMsg
+        ? `Added suggestion(s): ${trimmedManual}`
+        : trimmedMsg);
+
+    const userMsg = {
+      id: `msg_u_${Date.now()}`,
+      role: 'user',
+      author: activeAuthor,
+      content: userDisplay,
+      candidates: [],
+      createdAt: new Date().toISOString(),
+    };
+    const nextHistory = [...conversation, userMsg];
+    setConversation(nextHistory);
+    setPhaseMessage(
+      trimmedManual && generateCount === 0
+        ? `Checking custom suggestion(s) from ${activeAuthor}...`
+        : 'Naming Co-Pilot is thinking & preparing verified candidates...'
+    );
+
+    const likedForPayload = (focusLiked || likedCandidates).map((r) => ({
+      name: r.name,
+      archetype: r.archetype,
+      letters: getLetterCount(r),
+      syllables: r.syllables,
+      note: r.note || '',
+    }));
+
+    try {
+      const res = await fetch('/api/oracle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'converse',
+          message: trimmedMsg,
+          author: activeAuthor,
+          manualSuggestions: trimmedManual,
+          generateCount,
+          maxLetters,
+          pitch: finalRun?.pitch || pitch,
+          keywords,
+          likedNames: likedForPayload,
+          passedNames: passedCandidates.map((r) => r.name),
+          existingNames: liveResults.map((r) => r.name),
+          conversationHistory: conversation.slice(-8).map((m) => ({
+            role: m.role,
+            author: m.author,
+            content: m.content,
+          })),
+          tlds: finalRun?.tlds || tlds,
+          registries: finalRun?.registries || registries,
+          marketChecks,
+          githubRepoSearch,
+        }),
+      });
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || `HTTP ${res.status}`);
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      let replyText = '';
+      let verifiedBatch = [];
+
+      const handleEv = (evType, dataStr) => {
+        let payload = {};
+        try { payload = JSON.parse(dataStr); } catch { return; }
+        if (evType === 'phase') {
+          setPhaseMessage(payload.message || payload.phase);
+        } else if (evType === 'candidate_stage1' && payload.record) {
+          setLiveResults((prev) => {
+            const key = String(payload.record.slug || payload.record.name || '').toLowerCase();
+            if (prev.some((r) => String(r.slug || r.name || '').toLowerCase() === key)) return prev;
+            return [...prev, payload.record];
+          });
+        } else if (evType === 'complete') {
+          replyText = payload.reply || '';
+          verifiedBatch = Array.isArray(payload.verifiedResults) ? payload.verifiedResults : [];
+        } else if (evType === 'error') {
+          throw new Error(payload.message || 'Co-Pilot stream error');
+        }
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        let sep;
+        while ((sep = buf.indexOf('\n\n')) !== -1) {
+          const chunk = buf.slice(0, sep);
+          buf = buf.slice(sep + 2);
+          let ev = 'message';
+          let dataLines = [];
+          for (const line of chunk.split('\n')) {
+            if (line.startsWith('event:')) ev = line.slice(6).trim();
+            else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+          }
+          if (dataLines.length > 0) handleEv(ev, dataLines.join('\n'));
+        }
+      }
+
+      if (verifiedBatch.length > 0) {
+        setLiveResults((prev) => {
+          const map = new Map();
+          for (const item of prev) {
+            const k = String(item.slug || item.name || '').toLowerCase();
+            if (k) map.set(k, item);
+          }
+          for (const item of verifiedBatch) {
+            const k = String(item.slug || item.name || '').toLowerCase();
+            if (!k) continue;
+            const existing = map.get(k);
+            map.set(k, existing ? { ...existing, ...item, reaction: existing.reaction ?? item.reaction } : item);
+          }
+          return Array.from(map.values());
+        });
+      }
+
+      const assistantMsg = {
+        id: `msg_a_${Date.now()}`,
+        role: 'assistant',
+        author: 'Naming Co-Pilot',
+        content: replyText || 'Done!',
+        candidates: verifiedBatch.map((r) => ({
+          name: r.name,
+          slug: r.slug,
+          score: r.score,
+          letters: getLetterCount(r),
+          comStatus: r.dns?.com?.status || 'SKIP',
+        })),
+        createdAt: new Date().toISOString(),
+      };
+      setConversation((prev) => [...prev, assistantMsg]);
+      setPhaseMessage(
+        verifiedBatch.length > 0
+          ? `Added & verified ${verifiedBatch.length} new candidate(s).`
+          : 'Co-Pilot responded.'
+      );
+    } catch (err) {
+      onNotify?.(`Co-Pilot error: ${err?.message || 'failed'}`, 'error');
+      setConversation((prev) => [
+        ...prev,
+        {
+          id: `msg_err_${Date.now()}`,
+          role: 'assistant',
+          author: 'Naming Co-Pilot',
+          content: `Sorry, something went wrong: ${err?.message || 'unknown error'}`,
+          candidates: [],
+          createdAt: new Date().toISOString(),
+        },
+      ]);
+    } finally {
+      setConversing(false);
+    }
+  }
+
   const displayedResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = liveResults.filter((r) => {
       if (cleanSweepOnly && r.score !== 100) return false;
       if (comFreeOnly && r.dns?.com?.status !== 'FREE') return false;
+      if (likedOnly && r.reaction !== 'liked') return false;
+      if (hidePassed && r.reaction === 'passed') return false;
       if (archFilter !== 'ALL' && r.archetype !== archFilter) return false;
-      if (q && !r.name.toLowerCase().includes(q) && !String(r.recommendation || '').toLowerCase().includes(q)) {
+      if (q && !r.name.toLowerCase().includes(q) && !String(r.recommendation || '').toLowerCase().includes(q) && !String(r.note || '').toLowerCase().includes(q)) {
         return false;
       }
       return true;
     });
 
     return [...list].sort((a, b) => {
+      if (sortBy === 'liked') {
+        const ra = a.reaction === 'liked' ? 0 : a.reaction === 'passed' ? 2 : 1;
+        const rb = b.reaction === 'liked' ? 0 : b.reaction === 'passed' ? 2 : 1;
+        return (ra - rb) || (b.score - a.score) || (getLetterCount(a) - getLetterCount(b));
+      }
       if (sortBy === 'name') return a.name.localeCompare(b.name);
+      if (sortBy === 'letters-asc') return (getLetterCount(a) - getLetterCount(b)) || (b.score - a.score) || a.name.localeCompare(b.name);
+      if (sortBy === 'letters-desc') return (getLetterCount(b) - getLetterCount(a)) || (b.score - a.score) || a.name.localeCompare(b.name);
       if (sortBy === 'syllables') return (a.syllables - b.syllables) || (b.score - a.score);
       return (b.score - a.score) || (a.syllables - b.syllables) || a.name.localeCompare(b.name);
     });
-  }, [liveResults, searchQuery, archFilter, cleanSweepOnly, comFreeOnly, sortBy]);
+  }, [liveResults, searchQuery, archFilter, cleanSweepOnly, comFreeOnly, likedOnly, hidePassed, sortBy]);
 
   const liveStats = useMemo(() => {
     const activeTlds = finalRun?.tlds || tlds;
@@ -343,10 +791,10 @@ export default function NamespaceOracleWorkspace({
     const activeTlds = finalRun?.tlds || tlds;
     const activeRegs = finalRun?.registries || registries;
     const header = [
-      'Rank', 'Score', 'Name', 'Archetype', 'Syllables', 'Sigil', 'TM_Estimate',
+      'Rank', 'Score', 'Reaction', 'Name', 'Archetype', 'Letters', 'Syllables', 'Sigil', 'TM_Estimate',
       ...activeTlds.map((t) => `.${t}`),
       ...activeRegs,
-      'Market_Proxy', 'Recommendation',
+      'Market_Proxy', 'Recommendation', 'Notes',
     ];
     const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
     const rows = [
@@ -354,8 +802,10 @@ export default function NamespaceOracleWorkspace({
       ...displayedResults.map((r, i) => [
         r.rank || i + 1,
         r.score,
+        r.reaction === 'liked' ? 'LIKED' : r.reaction === 'passed' ? 'PASSED' : '',
         r.name,
         r.archetype,
+        getLetterCount(r),
         r.syllables,
         r.sigil,
         r.tmProbability,
@@ -363,9 +813,232 @@ export default function NamespaceOracleWorkspace({
         ...activeRegs.map((reg) => r.registries?.[reg]?.status || 'SKIP'),
         r.marketSummary,
         r.recommendation,
+        r.note || '',
       ].map(esc).join(',')),
     ];
     downloadFile(rows.join('\n'), 'oracle_survival_matrix.csv', 'text/csv;charset=utf-8');
+  }
+
+  function handleExportPdf() {
+    if (typeof document === 'undefined' || displayedResults.length === 0) return;
+    const activeTlds = finalRun?.tlds || tlds;
+    const activeRegs = finalRun?.registries || registries;
+    const title = finalRun?.title || runTitle || 'Namespace Oracle Survival Matrix';
+    const generatedAt = new Date().toLocaleString();
+    const summaryText = finalRun?.pitch || pitch || '';
+
+    const rowsHtml = displayedResults
+      .map((rec, idx) => {
+        const letters = getLetterCount(rec);
+        const dnsStr = activeTlds
+          .map((t) => {
+            const st = rec.dns?.[t]?.status || 'SKIP';
+            return `.${t}:${st === 'FREE' ? 'FREE' : st === 'TAKEN' ? 'TAKEN' : '?'}`;
+          })
+          .join(' ');
+        const regStr = activeRegs
+          .map((reg) => {
+            const st = rec.registries?.[reg]?.status || 'SKIP';
+            return `${reg}:${st === 'FREE' ? 'FREE' : st === 'TAKEN' || st === 'RESERVED' ? st : '?'}`;
+          })
+          .join(' ');
+        const marketStr = rec.marketSummary || '';
+        return `<tr>
+          <td>${escapeHtml(rec.rank || idx + 1)}</td>
+          <td class="${rec.score === 100 ? 'score-100' : rec.score >= 70 ? 'score-mid' : ''}"><strong>${escapeHtml(rec.score)}</strong></td>
+          <td>${rec.reaction === 'liked' ? '★ LIKED' : rec.reaction === 'passed' ? 'PASSED' : ''}</td>
+          <td><strong>${escapeHtml(rec.name)}</strong><div class="sub">${escapeHtml(rec.archetype)}${rec.note ? ` • ${escapeHtml(rec.note)}` : ''}</div></td>
+          <td class="mono">${escapeHtml(letters)}</td>
+          <td class="mono">${escapeHtml(rec.syllables)}s ${escapeHtml(rec.sigil || '')}</td>
+          <td>${escapeHtml(rec.tmProbability || '')}</td>
+          <td class="mono small">${escapeHtml(dnsStr)}</td>
+          <td class="mono small">${escapeHtml(regStr)}</td>
+          <td class="small">${escapeHtml(marketStr)}</td>
+          <td class="small rec">${escapeHtml(rec.recommendation || '')}</td>
+        </tr>`;
+      })
+      .join('');
+
+    const aiBlockHtml = finalRun?.aiSummary
+      ? `<div class="ai-box">
+          <div class="ai-title">AI Sovereign Verdict &amp; Finalist Critique</div>
+          <p>${escapeHtml(finalRun.aiSummary)}</p>
+          ${
+            Array.isArray(finalRun.aiTopPicks) && finalRun.aiTopPicks.length > 0
+              ? `<ul>${finalRun.aiTopPicks
+                  .map(
+                    (p) =>
+                      `<li><strong>${escapeHtml(p.name)}</strong>${
+                        p.positioningTagline ? ` &mdash; <em>${escapeHtml(p.positioningTagline)}</em>` : ''
+                      }: ${escapeHtml(p.whyItWins || '')}</li>`
+                  )
+                  .join('')}</ul>`
+              : ''
+          }
+        </div>`
+      : '';
+
+    const html = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtml(title)}</title>
+  <style>
+    @page { size: landscape; margin: 10mm; }
+    * { box-sizing: border-box; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; margin: 0; font-size: 10px; line-height: 1.35; }
+    h1 { font-size: 18px; margin: 0 0 4px 0; }
+    .meta { color: #475569; font-size: 10px; margin-bottom: 10px; }
+    .stats { display: flex; gap: 14px; margin-bottom: 10px; padding: 6px 10px; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc; font-size: 10px; }
+    .ai-box { margin-bottom: 10px; padding: 8px 10px; border: 1px solid #f59e0b; border-radius: 6px; background: #fffbeb; }
+    .ai-title { font-weight: 700; color: #92400e; margin-bottom: 4px; }
+    .ai-box p { margin: 0 0 4px 0; }
+    .ai-box ul { margin: 0; padding-left: 16px; }
+    table { width: 100%; border-collapse: collapse; table-layout: auto; }
+    th, td { border: 1px solid #cbd5e1; padding: 4px 6px; text-align: left; vertical-align: top; }
+    th { background: #0f172a; color: #f8fafc; font-size: 9px; text-transform: uppercase; letter-spacing: 0.04em; }
+    tr:nth-child(even) td { background: #f8fafc; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .small { font-size: 9px; }
+    .sub { color: #64748b; font-size: 9px; font-weight: normal; }
+    .score-100 { color: #047857; background: #d1fae5 !important; }
+    .score-mid { color: #b45309; background: #fef3c7 !important; }
+    .rec { color: #065f46; }
+  </style>
+</head>
+<body>
+  <h1>${escapeHtml(title)}</h1>
+  <div class="meta">Generated ${escapeHtml(generatedAt)}${summaryText ? ` &bull; ${escapeHtml(summaryText)}` : ''}</div>
+  <div class="stats">
+    <span><strong>Shown:</strong> ${displayedResults.length} / ${liveResults.length}</span>
+    <span><strong>All Selected TLDs Free:</strong> ${liveStats.allTldsFree}</span>
+    <span><strong>.com Free:</strong> ${liveStats.comFree}</span>
+    <span><strong>GitHub Free:</strong> ${liveStats.ghFree}</span>
+    <span><strong>Score 100:</strong> ${liveStats.cleanSweep}</span>
+  </div>
+  ${aiBlockHtml}
+  <table>
+    <thead>
+      <tr>
+        <th>#</th>
+        <th>Score</th>
+        <th>Vote</th>
+        <th>Name &amp; Archetype</th>
+        <th>Letters</th>
+        <th>Syl / Sigil</th>
+        <th>TM Est.</th>
+        <th>DNS / RDAP / WHOIS</th>
+        <th>GitHub &amp; Packages</th>
+        <th>Market / TM</th>
+        <th>Recommendation</th>
+      </tr>
+    </thead>
+    <tbody>${rowsHtml}</tbody>
+  </table>
+</body>
+</html>`;
+
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(iframe);
+
+    const win = iframe.contentWindow;
+    const doc = iframe.contentDocument || win?.document;
+    if (!doc || !win) {
+      document.body.removeChild(iframe);
+      onNotify?.('Unable to open print frame for PDF export.', 'error');
+      return;
+    }
+    doc.open();
+    doc.write(html);
+    doc.close();
+
+    const cleanup = () => {
+      setTimeout(() => {
+        if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+      }, 500);
+    };
+
+    iframe.onload = () => {
+      try {
+        win.focus();
+        win.onafterprint = cleanup;
+        win.print();
+      } catch {
+        cleanup();
+      }
+      setTimeout(cleanup, 60000);
+    };
+  }
+
+  function handleImportResultsFile(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = parseImportedOracleFile(String(reader.result || ''), file.name);
+        if (!parsed.results.length) {
+          onNotify?.(`No valid candidates found in ${file.name}.`, 'error');
+          return;
+        }
+
+        let added = 0;
+        let updated = 0;
+        setLiveResults((prev) => {
+          const map = new Map();
+          for (const item of prev) {
+            const key = String(item.slug || item.name || '').toLowerCase();
+            if (key) map.set(key, item);
+          }
+          for (const item of parsed.results) {
+            const key = String(item.slug || item.name || '').toLowerCase();
+            if (!key) continue;
+            if (map.has(key)) {
+              updated++;
+              map.set(key, { ...map.get(key), ...item });
+            } else {
+              added++;
+              map.set(key, item);
+            }
+          }
+          return Array.from(map.values());
+        });
+
+        if (parsed.tlds.length > 0) {
+          setTlds((prev) => Array.from(new Set([...prev, ...parsed.tlds])));
+        }
+        if (parsed.registries.length > 0) {
+          setRegistries((prev) => Array.from(new Set([...prev, ...parsed.registries])));
+        }
+        if (parsed.runMeta) {
+          setFinalRun((prev) => ({
+            ...(prev || {}),
+            ...parsed.runMeta,
+            tlds: Array.from(new Set([...(prev?.tlds || []), ...parsed.tlds])),
+            registries: Array.from(new Set([...(prev?.registries || []), ...parsed.registries])),
+          }));
+        }
+        if (Array.isArray(parsed.conversation) && parsed.conversation.length > 0) {
+          setConversation((prev) => (prev.length > 0 ? [...prev, ...parsed.conversation] : parsed.conversation));
+        }
+        setShowCopilot(true);
+
+        setPhaseMessage(`Imported ${parsed.results.length} candidate(s) from ${file.name}`);
+        onNotify?.(`Imported ${parsed.results.length} candidates (${added} new, ${updated} updated) from ${file.name}.`);
+      } catch (err) {
+        onNotify?.(`Import failed: ${err?.message || 'Invalid JSON/CSV format'}`, 'error');
+      } finally {
+        e.target.value = '';
+      }
+    };
+    reader.readAsText(file);
   }
 
   function handleSaveSurvivorToCodex(rec) {
@@ -392,6 +1065,15 @@ export default function NamespaceOracleWorkspace({
 
   return (
     <div className="space-y-6">
+      {/* Hidden Import Input */}
+      <input
+        ref={importInputRef}
+        type="file"
+        accept=".json,.csv,application/json,text/csv"
+        onChange={handleImportResultsFile}
+        className="hidden"
+      />
+
       {/* Legal / Trademark Banner */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
         <div>
@@ -743,9 +1425,19 @@ export default function NamespaceOracleWorkspace({
 
         {/* Saved Oracle Runs History */}
         <div className="flex flex-col rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
-          <div className="mb-3 flex items-center justify-between">
-            <h3 className="text-sm font-bold text-white">Saved Oracle Runs</h3>
-            <span className="text-[11px] text-slate-400">{history.length} archived</span>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-white">Saved Oracle Runs</h3>
+              <span className="text-[11px] text-slate-400">{history.length} archived</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => importInputRef.current?.click()}
+              className="rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-medium text-cyan-200 hover:bg-cyan-500/20"
+              title="Import exported Oracle .json or .csv results to merge and sort"
+            >
+              Import .json/.csv
+            </button>
           </div>
           {history.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-800 p-4 text-center text-xs text-slate-500">
@@ -867,6 +1559,305 @@ export default function NamespaceOracleWorkspace({
         </div>
       )}
 
+      {/* Collaborative Naming Co-Pilot & Suggestions Card */}
+      {(showCopilot || liveResults.length > 0 || conversation.length > 0) && (
+        <div className="space-y-4 rounded-2xl border border-indigo-500/40 bg-gradient-to-br from-slate-900/95 to-slate-950 p-5 shadow-xl">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="flex items-center gap-2 text-base font-bold text-white">
+                <span>💬</span>
+                <span>Collaborative Naming Co-Pilot</span>
+                <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[11px] font-mono text-amber-300">
+                  ★ {likedCandidates.length} Liked
+                </span>
+              </h3>
+              <p className="text-xs text-slate-400">
+                Mark names you like, add your own suggestions, and ask the AI to generate &amp; live-verify more names in the same direction.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs">
+                <span className="text-slate-500">As:</span>
+                <input
+                  type="text"
+                  value={collaboratorName}
+                  onChange={(e) => setCollaboratorName(e.target.value)}
+                  placeholder="Your name"
+                  className="w-20 bg-transparent text-slate-100 focus:outline-none"
+                />
+              </div>
+              <button
+                type="button"
+                disabled={savingSession || (liveResults.length === 0 && conversation.length === 0)}
+                onClick={handleSaveSession}
+                className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50"
+              >
+                {savingSession ? 'Saving...' : '💾 Save Session'}
+              </button>
+            </div>
+          </div>
+
+          {/* Active Liked Shortlist Bar & Quick Prompts */}
+          <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="font-mono text-[10px] uppercase tracking-wider text-amber-300 mr-1">
+                Shortlist:
+              </span>
+              {likedCandidates.length === 0 ? (
+                <span className="text-slate-500 italic">
+                  Click ★ on any row in the Survival Matrix below to guide the AI toward your favorites.
+                </span>
+              ) : (
+                likedCandidates.map((c) => (
+                  <span
+                    key={c.slug || c.name}
+                    className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-200"
+                  >
+                    <span>★ {c.name}</span>
+                    <span className="font-mono text-[10px] text-amber-300/80">{getLetterCount(c)}L</span>
+                    <button
+                      type="button"
+                      onClick={() => toggleReaction(c.slug || c.name, 'liked')}
+                      className="ml-0.5 text-amber-300/70 hover:text-white"
+                      title="Remove from shortlist"
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-1.5 pt-1">
+              <button
+                type="button"
+                disabled={conversing}
+                onClick={() =>
+                  handleConverseOrSuggest({
+                    message:
+                      likedCandidates.length > 0
+                        ? `Generate 12 more crisp, brandable names closely matching the vibe, roots, and sound of our liked favorites: ${likedCandidates.map((c) => c.name).join(', ')}.`
+                        : 'Generate 12 distinctive, crisp brandable names for this concept.',
+                    generateCount: 12,
+                    maxLetters: chatMaxLetters,
+                    userLabel: likedCandidates.length > 0 ? '✨ Generate 12 more like ★ Liked' : '✨ Generate 12 fresh ideas',
+                  })
+                }
+                className="rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1 text-[11px] font-semibold text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-50"
+              >
+                ✨ Generate Similar
+              </button>
+              <button
+                type="button"
+                disabled={conversing}
+                onClick={() =>
+                  handleConverseOrSuggest({
+                    message: `Give me 12 ultra-short names (6 letters or fewer) inspired by our favorites for clean .com domains.`,
+                    generateCount: 12,
+                    maxLetters: 6,
+                    userLabel: '📏 Shorter (≤6 letters) like ★ Liked',
+                  })
+                }
+                className="rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-50"
+              >
+                📏 Shorter ≤6 Letters
+              </button>
+              <button
+                type="button"
+                disabled={conversing}
+                onClick={() =>
+                  handleConverseOrSuggest({
+                    message: `Blend the strongest phonetic roots and syllables from our liked favorites (${likedCandidates.map((c) => c.name).join(', ') || 'top survivors'}) into 12 cohesive portmanteaus.`,
+                    generateCount: 12,
+                    maxLetters: chatMaxLetters,
+                    userLabel: '🔀 Blend ★ Liked roots',
+                  })
+                }
+                className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50"
+              >
+                🔀 Blend Favorites
+              </button>
+              <button
+                type="button"
+                disabled={conversing || likedCandidates.length === 0}
+                onClick={() =>
+                  handleConverseOrSuggest({
+                    message: `Compare and critique our liked shortlist (${likedCandidates.map((c) => c.name).join(', ')}). Which stand out most for memorability, pronunciation, and domain strength?`,
+                    generateCount: 0,
+                    userLabel: '⚖️ Critique ★ Liked shortlist',
+                  })
+                }
+                className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
+              >
+                ⚖️ Critique Shortlist
+              </button>
+            </div>
+          </div>
+
+          {/* Add Manual Suggestion Bar */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!suggestionInput.trim()) return;
+              const vals = suggestionInput;
+              setSuggestionInput('');
+              handleConverseOrSuggest({
+                manualSuggestions: vals,
+                generateCount: 0,
+              });
+            }}
+            className="flex flex-wrap gap-2"
+          >
+            <input
+              type="text"
+              value={suggestionInput}
+              onChange={(e) => setSuggestionInput(e.target.value)}
+              placeholder="Add your own name ideas (comma-separated, e.g. Vexil, Kaelix, Runepact)..."
+              className="min-w-[240px] flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={conversing || !suggestionInput.trim()}
+              className="rounded-xl border border-emerald-500/50 bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
+            >
+              + Add &amp; Verify Live
+            </button>
+          </form>
+
+          {/* Conversation Thread */}
+          {conversation.length > 0 && (
+            <div
+              ref={chatScrollRef}
+              className="max-h-80 space-y-2.5 overflow-y-auto rounded-xl border border-slate-800 bg-slate-950/60 p-3"
+            >
+              {conversation.map((msg) => {
+                const isUser = msg.role === 'user';
+                return (
+                  <div
+                    key={msg.id}
+                    className={`rounded-xl border p-3 text-xs ${
+                      isUser
+                        ? 'ml-6 border-slate-700 bg-slate-900/90 text-slate-200'
+                        : 'mr-6 border-indigo-500/30 bg-indigo-950/25 text-slate-100'
+                    }`}
+                  >
+                    <div className="mb-1 flex items-center justify-between text-[10px] font-mono uppercase tracking-wider">
+                      <span className={isUser ? 'text-emerald-300' : 'text-indigo-300'}>
+                        {isUser ? msg.author || 'You' : 'Naming Co-Pilot'}
+                      </span>
+                      <span className="text-slate-500">
+                        {msg.createdAt ? new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}
+                      </span>
+                    </div>
+                    <p className="whitespace-pre-line leading-relaxed">{msg.content}</p>
+                    {Array.isArray(msg.candidates) && msg.candidates.length > 0 && (
+                      <div className="mt-2.5 flex flex-wrap gap-1.5">
+                        {msg.candidates.map((cand) => {
+                          const match = liveResults.find(
+                            (r) => String(r.slug || r.name).toLowerCase() === String(cand.slug || cand.name).toLowerCase()
+                          );
+                          const isLiked = match?.reaction === 'liked';
+                          return (
+                            <button
+                              key={cand.slug || cand.name}
+                              type="button"
+                              onClick={() => toggleReaction(cand.slug || cand.name, 'liked')}
+                              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-mono transition ${
+                                isLiked
+                                  ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                                  : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-amber-500/50'
+                              }`}
+                              title="Toggle ★ Like"
+                            >
+                              <span>{isLiked ? '★' : '☆'}</span>
+                              <span className="font-sans font-semibold">{cand.name}</span>
+                              <span className="text-[10px] text-slate-400">{cand.letters}L</span>
+                              <span
+                                className={
+                                  cand.score === 100
+                                    ? 'text-emerald-300'
+                                    : cand.score >= 70
+                                    ? 'text-amber-300'
+                                    : 'text-slate-400'
+                                }
+                              >
+                                {cand.score}
+                              </span>
+                              {cand.comStatus === 'FREE' && (
+                                <span className="text-[10px] text-emerald-400">.com✓</span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+              {conversing && (
+                <div className="mr-6 rounded-xl border border-indigo-500/30 bg-indigo-950/20 p-2.5 text-xs text-indigo-300 animate-pulse">
+                  Thinking &amp; running live namespace checks...
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Chat Input Row */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!chatInput.trim() && chatCount <= 0) return;
+              const msg = chatInput;
+              setChatInput('');
+              handleConverseOrSuggest({
+                message: msg,
+                generateCount: chatCount,
+                maxLetters: chatMaxLetters,
+              });
+            }}
+            className="flex flex-wrap items-center gap-2 text-xs"
+          >
+            <input
+              type="text"
+              value={chatInput}
+              onChange={(e) => setChatInput(e.target.value)}
+              placeholder='Ask the AI Co-Pilot (e.g. "Make it punchier and more mythic, avoid -ix endings")...'
+              className="min-w-[240px] flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-white placeholder-slate-500 focus:border-indigo-400 focus:outline-none"
+            />
+            <select
+              value={chatCount}
+              onChange={(e) => setChatCount(Number(e.target.value))}
+              className="rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 text-slate-200"
+              title="How many new verified candidates to generate"
+            >
+              <option value={0}>Chat Only (0)</option>
+              <option value={8}>+8 Names</option>
+              <option value={12}>+12 Names</option>
+              <option value={20}>+20 Names</option>
+            </select>
+            <select
+              value={chatMaxLetters}
+              onChange={(e) => setChatMaxLetters(Number(e.target.value))}
+              className="rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 text-slate-200"
+              title="Optional max letter count"
+            >
+              <option value={0}>Any Length</option>
+              <option value={5}>≤5 Letters</option>
+              <option value={6}>≤6 Letters</option>
+              <option value={7}>≤7 Letters</option>
+              <option value={8}>≤8 Letters</option>
+            </select>
+            <button
+              type="submit"
+              disabled={conversing}
+              className="rounded-xl bg-indigo-600 px-4 py-2 font-bold text-white hover:bg-indigo-500 disabled:opacity-50"
+            >
+              {conversing ? 'Working...' : 'Ask Oracle ✨'}
+            </button>
+          </form>
+        </div>
+      )}
+
       {/* Survival Matrix Table */}
       {liveResults.length > 0 && (
         <div className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
@@ -875,6 +1866,14 @@ export default function NamespaceOracleWorkspace({
               Survival Matrix ({displayedResults.length} shown of {liveResults.length})
             </h3>
             <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => importInputRef.current?.click()}
+                className="rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-1.5 text-xs font-medium text-cyan-200 hover:bg-cyan-500/20"
+                title="Import and merge another person's exported Oracle .json or .csv"
+              >
+                Import .json/.csv
+              </button>
               {finalRun?.markdown && (
                 <button
                   type="button"
@@ -893,10 +1892,30 @@ export default function NamespaceOracleWorkspace({
               </button>
               <button
                 type="button"
-                onClick={() => downloadFile(JSON.stringify(displayedResults, null, 2), 'oracle_results.json', 'application/json')}
+                onClick={() => downloadFile(
+                  JSON.stringify({
+                    title: finalRun?.title || runTitle || 'Namespace Oracle Session',
+                    pitch: finalRun?.pitch || pitch,
+                    exportedBy: collaboratorName || 'Me',
+                    exportedAt: new Date().toISOString(),
+                    tlds: finalRun?.tlds || tlds,
+                    registries: finalRun?.registries || registries,
+                    conversation,
+                    results: displayedResults,
+                  }, null, 2),
+                  'oracle_session.json',
+                  'application/json'
+                )}
                 className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-emerald-500"
               >
                 Export .json
+              </button>
+              <button
+                type="button"
+                onClick={handleExportPdf}
+                className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/25"
+              >
+                Export .pdf
               </button>
             </div>
           </div>
@@ -926,9 +1945,30 @@ export default function NamespaceOracleWorkspace({
               className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-200"
             >
               <option value="score">Sort: Sovereign Score</option>
+              <option value="liked">Sort: ★ Liked First</option>
+              <option value="letters-asc">Sort: Fewest Letters</option>
+              <option value="letters-desc">Sort: Most Letters</option>
               <option value="syllables">Sort: Shortest Syllables</option>
               <option value="name">Sort: A–Z</option>
             </select>
+            <label className="flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-slate-300">
+              <input
+                type="checkbox"
+                checked={likedOnly}
+                onChange={(e) => setLikedOnly(e.target.checked)}
+                className="accent-amber-500"
+              />
+              ★ Liked Only ({likedCandidates.length})
+            </label>
+            <label className="flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-slate-300">
+              <input
+                type="checkbox"
+                checked={hidePassed}
+                onChange={(e) => setHidePassed(e.target.checked)}
+                className="accent-rose-500"
+              />
+              Hide Passed ({passedCandidates.length})
+            </label>
             <label className="flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-slate-300">
               <input
                 type="checkbox"
@@ -955,7 +1995,21 @@ export default function NamespaceOracleWorkspace({
                 <tr className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
                   <th className="py-2 pr-3">#</th>
                   <th className="py-2 pr-3">Score</th>
+                  <th className="py-2 pr-3">Vote / Riff</th>
                   <th className="py-2 pr-3">Name & Archetype</th>
+                  <th className="py-2 pr-3">
+                    <button
+                      type="button"
+                      onClick={() => setSortBy((prev) => (prev === 'letters-asc' ? 'letters-desc' : 'letters-asc'))}
+                      className="inline-flex items-center gap-1 uppercase tracking-wider text-slate-400 hover:text-white transition-colors"
+                      title="Sort by number of letters"
+                    >
+                      <span>Letters</span>
+                      <span className="text-[10px]">
+                        {sortBy === 'letters-asc' ? '↑' : sortBy === 'letters-desc' ? '↓' : '↕'}
+                      </span>
+                    </button>
+                  </th>
                   <th className="py-2 pr-3">Syl / Sigil</th>
                   <th className="py-2 pr-3">TM Est.</th>
                   <th className="py-2 pr-3">DNS / RDAP / WHOIS</th>
@@ -966,8 +2020,22 @@ export default function NamespaceOracleWorkspace({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
-                {displayedResults.map((rec, idx) => (
-                  <tr key={rec.slug || rec.name} className="hover:bg-slate-800/30">
+                {displayedResults.map((rec, idx) => {
+                  const recKey = rec.slug || rec.name;
+                  const isLiked = rec.reaction === 'liked';
+                  const isPassed = rec.reaction === 'passed';
+                  const isEditingNote = editingNoteSlug === recKey;
+                  return (
+                  <tr
+                    key={recKey}
+                    className={`hover:bg-slate-800/30 ${
+                      isLiked
+                        ? 'bg-amber-500/5'
+                        : isPassed
+                        ? 'opacity-50'
+                        : ''
+                    }`}
+                  >
                     <td className="py-2.5 pr-3 font-mono text-slate-400">{rec.rank || idx + 1}</td>
                     <td className="py-2.5 pr-3">
                       <span
@@ -983,8 +2051,92 @@ export default function NamespaceOracleWorkspace({
                       </span>
                     </td>
                     <td className="py-2.5 pr-3">
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => toggleReaction(recKey, 'liked')}
+                          title={isLiked ? 'Remove ★ Like' : 'Mark ★ Liked'}
+                          className={`rounded border px-1.5 py-0.5 text-xs transition ${
+                            isLiked
+                              ? 'border-amber-400 bg-amber-500/25 text-amber-200'
+                              : 'border-slate-700 bg-slate-900 text-slate-400 hover:border-amber-500/50 hover:text-amber-300'
+                          }`}
+                        >
+                          {isLiked ? '★' : '☆'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleReaction(recKey, 'passed')}
+                          title={isPassed ? 'Restore passed name' : 'Pass / exclude from AI direction'}
+                          className={`rounded border px-1.5 py-0.5 text-xs transition ${
+                            isPassed
+                              ? 'border-rose-400 bg-rose-500/25 text-rose-200'
+                              : 'border-slate-700 bg-slate-900 text-slate-400 hover:border-rose-500/50 hover:text-rose-300'
+                          }`}
+                        >
+                          ✕
+                        </button>
+                        <button
+                          type="button"
+                          disabled={conversing}
+                          onClick={() =>
+                            handleConverseOrSuggest({
+                              message: `Generate 8 more brandable names very similar in feel, length, and phonetics to "${rec.name}"${rec.note ? ` (note: ${rec.note})` : ''}.`,
+                              generateCount: 8,
+                              maxLetters: chatMaxLetters,
+                              focusLiked: [rec],
+                              userLabel: `✨ More like "${rec.name}"`,
+                            })
+                          }
+                          title={`Generate more names like ${rec.name}`}
+                          className="rounded border border-indigo-500/40 bg-indigo-500/15 px-1.5 py-0.5 text-xs text-indigo-200 hover:bg-indigo-500/30 disabled:opacity-40"
+                        >
+                          ✨
+                        </button>
+                      </div>
+                    </td>
+                    <td className="py-2.5 pr-3">
                       <div className="font-bold text-white">{rec.name}</div>
                       <div className="text-[11px] text-slate-400">{rec.archetype}</div>
+                      {isEditingNote ? (
+                        <input
+                          type="text"
+                          autoFocus
+                          value={rec.note || ''}
+                          onChange={(e) => updateCandidateNote(recKey, e.target.value)}
+                          onBlur={() => setEditingNoteSlug(null)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === 'Escape') setEditingNoteSlug(null);
+                          }}
+                          placeholder="Add feedback note..."
+                          className="mt-1 w-44 rounded border border-indigo-500/50 bg-slate-950 px-1.5 py-0.5 text-[10px] text-slate-100 focus:outline-none"
+                        />
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setEditingNoteSlug(recKey)}
+                          className="mt-0.5 block max-w-[180px] truncate text-left text-[10px] text-slate-500 hover:text-indigo-300"
+                          title={rec.note || 'Click to add a feedback note'}
+                        >
+                          {rec.note ? `💬 ${rec.note}` : '+ note'}
+                        </button>
+                      )}
+                    </td>
+                    <td className="py-2.5 pr-3">
+                      {(() => {
+                        const letters = getLetterCount(rec);
+                        const colorClass =
+                          letters <= 6
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                            : letters <= 8
+                            ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
+                            : 'bg-slate-800/80 text-slate-300 border-slate-700';
+                        return (
+                          <span className={`inline-block rounded border px-1.5 py-0.5 font-mono text-[11px] font-semibold ${colorClass}`}>
+                            {letters}
+                          </span>
+                        );
+                      })()}
                     </td>
                     <td className="py-2.5 pr-3">
                       <div className="flex items-center gap-1.5">
@@ -1064,7 +2216,8 @@ export default function NamespaceOracleWorkspace({
                       </button>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

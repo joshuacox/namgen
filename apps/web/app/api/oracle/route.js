@@ -8,7 +8,7 @@ import {
   deleteOracleRun,
   MASKED_SECRET,
 } from '../../../lib/localStore';
-import { oraclePoolCpp } from '../../../lib/cppNamgen';
+import { oraclePoolCpp, blendCpp } from '../../../lib/cppNamgen';
 import { chatCompletion, extractJsonPayload } from '../../../lib/ollamaClient';
 import { createSseStream } from '../../../lib/sse';
 
@@ -120,6 +120,353 @@ export async function POST(request) {
         }
       } catch {}
       return NextResponse.json({ archetypes: heuristicTailoredArchetypes(pitch), fallback: true });
+    }
+
+    if (action === 'save-session') {
+      const results = Array.isArray(body.results) ? body.results : [];
+      const stats = {
+        total: results.length,
+        cleanSweep: results.filter((r) => Number(r.score) === 100).length,
+        highScore: results.filter((r) => Number(r.score) >= 75).length,
+      };
+      const saved = await saveOracleRun({
+        id: body.id || undefined,
+        title: String(body.title || 'Collaborative Naming Session').trim(),
+        pitch: String(body.pitch || '').trim(),
+        mode: body.mode || 'collaborative',
+        keywords: Array.isArray(body.keywords) ? body.keywords : String(body.keywords || '').split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean),
+        archetypes: Array.isArray(body.archetypes) ? body.archetypes : DEFAULT_ARCHETYPES,
+        tlds: Array.isArray(body.tlds) ? body.tlds : nameChecker.DEFAULT_TLDS,
+        registries: Array.isArray(body.registries) ? body.registries : nameChecker.DEFAULT_REGISTRIES,
+        stats,
+        results,
+        conversation: Array.isArray(body.conversation) ? body.conversation : [],
+        aiSummary: String(body.aiSummary || ''),
+        aiTopPicks: Array.isArray(body.aiTopPicks) ? body.aiTopPicks : [],
+        markdown: String(body.markdown || ''),
+      });
+      return NextResponse.json({ run: saved });
+    }
+
+    if (action === 'converse') {
+      return createSseStream(request, async ({ send, signal }) => {
+        const message = String(body.message || '').trim();
+        const author = String(body.author || 'You').trim() || 'You';
+        const rawManual = Array.isArray(body.manualSuggestions)
+          ? body.manualSuggestions.join('\n')
+          : String(body.manualSuggestions || '');
+        const generateCount = Math.max(0, Math.min(40, Number(body.generateCount ?? 12)));
+        const maxLetters = Number(body.maxLetters) > 0 ? Number(body.maxLetters) : 0;
+        const pitch = String(body.pitch || '').trim();
+        const keywords = Array.isArray(body.keywords)
+          ? body.keywords
+          : String(body.keywords || '').split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
+        const likedNames = Array.isArray(body.likedNames) ? body.likedNames : [];
+        const passedNames = Array.isArray(body.passedNames) ? body.passedNames : [];
+        const existingNames = Array.isArray(body.existingNames) ? body.existingNames : [];
+        const conversationHistory = Array.isArray(body.conversationHistory) ? body.conversationHistory.slice(-8) : [];
+        const tlds = Array.isArray(body.tlds) ? body.tlds : nameChecker.DEFAULT_TLDS;
+        const registries = Array.isArray(body.registries) ? body.registries : nameChecker.DEFAULT_REGISTRIES;
+        const marketChecks = body.marketChecks !== false;
+        const githubRepoSearch = Boolean(body.githubRepoSearch);
+
+        const seenSlugs = new Set(existingNames.map((n) => nameChecker.toSlug(n)).filter(Boolean));
+        const rawPool = [];
+        const metaBySlug = new Map();
+
+        // 1. Parse manual user suggestions first
+        const manualParsed = parseCustomCandidateList(rawManual, `Suggested (${author})`);
+        for (const item of manualParsed) {
+          const clean = String(item.name || '').replace(/[^a-zA-Z0-9]/g, '');
+          const slug = nameChecker.toSlug(clean);
+          if (clean.length < 2 || !slug || seenSlugs.has(slug)) continue;
+          seenSlugs.add(slug);
+          const display = clean.charAt(0).toUpperCase() + clean.slice(1);
+          const meta = {
+            archetype: item.archetype || `Suggested (${author})`,
+            rationale: `Suggested by ${author}`,
+            note: `Suggested by ${author}`,
+            reaction: 'liked',
+            source: 'human',
+          };
+          metaBySlug.set(slug, meta);
+          rawPool.push({
+            name: display,
+            slug,
+            archetype: meta.archetype,
+            syllables: nameChecker.countSyllables(clean),
+            sigil: nameChecker.pronunciationSigil(clean),
+            ...meta,
+          });
+        }
+
+        let assistantReply = '';
+        let fallbackUsed = false;
+
+        // Case A: Direct manual suggestion verification only
+        if (manualParsed.length > 0 && generateCount === 0 && !message) {
+          assistantReply = rawPool.length > 0
+            ? `Added and running live namespace checks on ${rawPool.length} custom suggestion(s) from ${author}.`
+            : `All of those suggestions are already in the table (skipped duplicates).`;
+        } else {
+          // Case B: Conversational AI Co-Pilot + similar name synthesis
+          send('phase', {
+            phase: 'thinking',
+            message: generateCount > 0
+              ? 'Naming Co-Pilot is analyzing your liked shortlist & crafting suggestions...'
+              : 'Naming Co-Pilot is reviewing your shortlist...',
+          });
+
+          const likedSummary = likedNames.length > 0
+            ? likedNames.map((l) => {
+                const parts = [`${l.name}`];
+                if (l.letters) parts.push(`${l.letters} letters`);
+                if (l.syllables) parts.push(`${l.syllables} syl`);
+                if (l.archetype) parts.push(l.archetype);
+                const noteTxt = l.note ? ` — note: "${l.note}"` : '';
+                return `- ${parts.join(', ')}${noteTxt}`;
+              }).join('\n')
+            : '(none liked yet)';
+
+          const passedSummary = passedNames.length > 0
+            ? passedNames.slice(0, 40).join(', ')
+            : '(none)';
+
+          const existingSample = existingNames.slice(0, 60).join(', ');
+          const maxLenInstruction = maxLetters > 0
+            ? `Every suggested name MUST be ${maxLetters} letters or fewer.`
+            : 'Prefer crisp, memorable single-word or tight compound names (4-10 letters).';
+
+          const systemPrompt =
+            'You are a sharp Principal Brand Strategist & Phonoaesthetician collaborating in a live naming session. ' +
+            'Respond strictly with valid JSON matching: ' +
+            '{"reply": string, "suggestions": [{"name": string, "archetype": string, "rationale": string}]}. ' +
+            (generateCount > 0
+              ? `Generate exactly ${generateCount} brand-new candidate names (letters only, no spaces or hyphens). ${maxLenInstruction} ` +
+                'Never repeat any name from the existing or passed lists. Closely mirror the phonetic feel, roots, and vibe of the liked favorites and the user request.'
+              : 'The user wants feedback/discussion only, so return "suggestions": [] and focus your "reply" on insightful critique and comparisons.');
+
+          const contextBlock = [
+            `Concept Pitch: ${pitch || 'General brand/product naming'}`,
+            `Keywords: ${keywords.join(', ') || 'none'}`,
+            `Liked Favorites:\n${likedSummary}`,
+            `Passed / Avoid: ${passedSummary}`,
+            `Already Explored (do not repeat): ${existingSample || '(none)'}`,
+            maxLetters > 0 ? `Hard Max Letters: ${maxLetters}` : null,
+            `Current User (${author}): ${message || `Please generate ${generateCount} more names similar to our liked favorites.`}`,
+          ].filter(Boolean).join('\n\n');
+
+          const llmMessages = [
+            { role: 'system', content: systemPrompt },
+            ...conversationHistory.map((m) => ({
+              role: m.role === 'assistant' ? 'assistant' : 'user',
+              content: m.role === 'assistant'
+                ? String(m.content || '')
+                : `${m.author || 'User'}: ${String(m.content || '')}`,
+            })),
+            { role: 'user', content: contextBlock },
+          ];
+
+          let aiSuggestionsAdded = 0;
+          try {
+            const res = await chatCompletion(settings, {
+              jsonMode: true,
+              signal,
+              messages: llmMessages,
+            });
+            const parsed = extractJsonPayload(res.content);
+            if (parsed && typeof parsed.reply === 'string') {
+              assistantReply = parsed.reply.trim();
+            }
+            const items = Array.isArray(parsed?.suggestions)
+              ? parsed.suggestions
+              : Array.isArray(parsed?.names)
+              ? parsed.names
+              : [];
+            if (generateCount > 0) {
+              for (const item of items) {
+                if (aiSuggestionsAdded >= generateCount) break;
+                const candName = typeof item === 'string' ? item : item?.name;
+                const clean = String(candName || '').replace(/[^a-zA-Z]/g, '');
+                const slug = nameChecker.toSlug(clean);
+                if (clean.length < 3 || !slug || seenSlugs.has(slug)) continue;
+                if (maxLetters > 0 && clean.length > maxLetters) continue;
+                seenSlugs.add(slug);
+                aiSuggestionsAdded++;
+                const display = clean.charAt(0).toUpperCase() + clean.slice(1);
+                const arch = (typeof item === 'object' && item?.archetype) ? String(item.archetype).trim() : 'AI Riff';
+                const rat = (typeof item === 'object' && item?.rationale) ? String(item.rationale).trim() : '';
+                const meta = {
+                  archetype: arch,
+                  rationale: rat,
+                  note: rat,
+                  reaction: null,
+                  source: 'llm',
+                };
+                metaBySlug.set(slug, meta);
+                rawPool.push({
+                  name: display,
+                  slug,
+                  archetype: arch,
+                  syllables: nameChecker.countSyllables(clean),
+                  sigil: nameChecker.pronunciationSigil(clean),
+                  ...meta,
+                });
+              }
+            }
+          } catch (err) {
+            fallbackUsed = true;
+            if (!assistantReply) {
+              assistantReply = `Local LLM was unavailable (${err?.message || 'unreachable'}). `;
+            }
+          }
+
+          // Fallback to C++17 stem-blending if AI returned fewer suggestions than requested
+          const neededFallback = generateCount > 0 ? generateCount - aiSuggestionsAdded : 0;
+          if (neededFallback > 0 && !signal.aborted) {
+            fallbackUsed = true;
+            const stems = [];
+            for (const l of likedNames) {
+              const s = nameChecker.toSlug(l.name).replace(/[^a-z]/g, '');
+              if (s.length >= 4) {
+                stems.push(s.slice(0, 3), s.slice(0, 4), s.slice(-3), s.slice(-4));
+              } else if (s.length >= 2) {
+                stems.push(s);
+              }
+            }
+            const blendSeeds = Array.from(new Set([...stems, ...keywords])).filter((w) => w && w.length >= 2);
+            const blendedRes = await blendCpp({
+              keywords: blendSeeds.length >= 2 ? blendSeeds : keywords,
+              count: neededFallback * 3 + 10,
+              preferCpp: savedSettings.preferCppBinary,
+            });
+            const fallbackNames = [];
+            for (const nm of blendedRes.names || []) {
+              if (fallbackNames.length >= neededFallback) break;
+              const clean = String(nm || '').replace(/[^a-zA-Z]/g, '');
+              const slug = nameChecker.toSlug(clean);
+              if (clean.length < 3 || !slug || seenSlugs.has(slug)) continue;
+              if (maxLetters > 0 && clean.length > maxLetters) continue;
+              seenSlugs.add(slug);
+              const display = clean.charAt(0).toUpperCase() + clean.slice(1);
+              const meta = {
+                archetype: likedNames.length > 0 ? 'Stem Blend' : 'C++17 Riff',
+                rationale: likedNames.length > 0
+                  ? `Phonetic stem blend inspired by ${likedNames.slice(0, 3).map((l) => l.name).join(', ')}`
+                  : 'C++17 blended candidate',
+                note: '',
+                reaction: null,
+                source: blendedRes.engine,
+              };
+              metaBySlug.set(slug, meta);
+              fallbackNames.push({
+                name: display,
+                slug,
+                archetype: meta.archetype,
+                syllables: nameChecker.countSyllables(clean),
+                sigil: nameChecker.pronunciationSigil(clean),
+                ...meta,
+              });
+            }
+            // Backfill from oraclePoolCpp if blend didn't reach count
+            if (fallbackNames.length < neededFallback) {
+              const extraRes = await oraclePoolCpp({
+                count: (neededFallback - fallbackNames.length) * 3 + 12,
+                keywords: blendSeeds.length > 0 ? blendSeeds : keywords,
+                minSyllables: 1,
+                maxSyllables: maxLetters > 0 && maxLetters <= 6 ? 2 : 3,
+                preferCpp: savedSettings.preferCppBinary,
+              });
+              for (const c of extraRes.candidates || []) {
+                if (fallbackNames.length >= neededFallback) break;
+                const clean = String(c.name || '').replace(/[^a-zA-Z]/g, '');
+                const slug = nameChecker.toSlug(clean);
+                if (clean.length < 3 || !slug || seenSlugs.has(slug)) continue;
+                if (maxLetters > 0 && clean.length > maxLetters) continue;
+                seenSlugs.add(slug);
+                const meta = {
+                  archetype: c.archetype || 'Oracle Riff',
+                  rationale: 'Synthesized via C++17 Oracle Pool',
+                  note: '',
+                  reaction: null,
+                  source: extraRes.engine,
+                };
+                metaBySlug.set(slug, meta);
+                fallbackNames.push({
+                  ...c,
+                  name: clean.charAt(0).toUpperCase() + clean.slice(1),
+                  slug,
+                  ...meta,
+                });
+              }
+            }
+            rawPool.push(...fallbackNames);
+
+            const likedLabel = likedNames.length > 0
+              ? ` inspired by ${likedNames.slice(0, 4).map((l) => l.name).join(', ')}`
+              : '';
+            if (aiSuggestionsAdded === 0) {
+              assistantReply = `${assistantReply}Generated ${fallbackNames.length} candidate(s) using C++17 phonetic stem-blending${likedLabel}${maxLetters > 0 ? ` (≤${maxLetters} letters)` : ''}.`.trim();
+            }
+          }
+
+          if (!assistantReply) {
+            assistantReply = rawPool.length > 0
+              ? `Here are ${rawPool.length} new verified candidate(s) riffing on your shortlist.`
+              : 'No new unique candidates matched those constraints. Try widening the letter limit or liking a few more names.';
+          }
+        }
+
+        // 2. Live namespace verification for new pool
+        let verifiedResults = [];
+        if (rawPool.length > 0 && !signal.aborted) {
+          send('phase', {
+            phase: 'verifying',
+            message: `Verifying ${rawPool.length} new candidate(s) across DNS/RDAP, GitHub & registries...`,
+          });
+
+          const githubToken = (body.githubToken && body.githubToken !== MASKED_SECRET)
+            ? body.githubToken
+            : savedSettings.githubToken;
+          const usptoCsvPath = body.usptoCsvPath !== undefined ? body.usptoCsvPath : savedSettings.usptoCsvPath;
+
+          const verification = await nameChecker.verifyCandidatePool(rawPool, {
+            tlds,
+            registries,
+            marketChecks,
+            githubToken,
+            githubRepoSearch,
+            usptoCsvPath,
+            concurrency: 5,
+            signal,
+            onProgress: (ev) => {
+              if (ev.type === 'candidate_stage1') send('candidate_stage1', ev);
+              else if (ev.type === 'stage2_start') send('stage2_start', ev);
+              else if (ev.type === 'candidate_stage2') send('candidate_stage2', ev);
+            },
+          });
+
+          // Explicitly re-attach custom metadata so nothing is lost during verification
+          verifiedResults = (verification.results || []).map((rec) => {
+            const slug = nameChecker.toSlug(rec.slug || rec.name);
+            const meta = metaBySlug.get(slug) || {};
+            return {
+              ...rec,
+              archetype: meta.archetype || rec.archetype,
+              rationale: meta.rationale || rec.rationale || '',
+              note: meta.note || '',
+              reaction: meta.reaction || null,
+              source: meta.source || rec.source || '',
+            };
+          });
+        }
+
+        send('complete', {
+          reply: assistantReply,
+          verifiedResults,
+          fallbackUsed,
+        });
+      });
     }
 
     if (action === 'stream-run') {
