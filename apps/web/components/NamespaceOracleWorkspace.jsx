@@ -273,6 +273,9 @@ export default function NamespaceOracleWorkspace({
   const [chatInput, setChatInput] = useState('');
   const [chatCount, setChatCount] = useState(12);
   const [chatMaxLetters, setChatMaxLetters] = useState(0);
+  const [autoBruteforce2to5, setAutoBruteforce2to5] = useState(false);
+  const [bruteforceCount, setBruteforceCount] = useState(20);
+  const [bruteforcePronounceable, setBruteforcePronounceable] = useState(true);
   const [conversing, setConversing] = useState(false);
   const [savingSession, setSavingSession] = useState(false);
   const [editingNoteSlug, setEditingNoteSlug] = useState(null);
@@ -563,11 +566,14 @@ export default function NamespaceOracleWorkspace({
     maxLetters = chatMaxLetters,
     focusLiked = null,
     userLabel = '',
+    includeBruteforce2to5 = autoBruteforce2to5,
+    bfCount = bruteforceCount,
+    bfPronounceable = bruteforcePronounceable,
   } = {}) {
     if (conversing || running) return;
     const trimmedMsg = String(message || '').trim();
     const trimmedManual = String(manualSuggestions || '').trim();
-    if (!trimmedMsg && !trimmedManual && generateCount <= 0) return;
+    if (!trimmedMsg && !trimmedManual && generateCount <= 0 && !includeBruteforce2to5) return;
 
     setShowCopilot(true);
     setConversing(true);
@@ -614,6 +620,10 @@ export default function NamespaceOracleWorkspace({
           manualSuggestions: trimmedManual,
           generateCount,
           maxLetters,
+          includeBruteforce2to5,
+          bruteforceCount: bfCount,
+          bruteforcePronounceable: bfPronounceable,
+          bruteforceTld: (finalRun?.tlds || tlds)[0] || 'com',
           pitch: finalRun?.pitch || pitch,
           keywords,
           likedNames: likedForPayload,
@@ -1632,17 +1642,18 @@ export default function NamespaceOracleWorkspace({
               <button
                 type="button"
                 disabled={conversing}
-                onClick={() =>
+                onClick={() => {
+                  const targetCount = chatCount > 0 ? chatCount : 12;
                   handleConverseOrSuggest({
                     message:
                       likedCandidates.length > 0
-                        ? `Generate 12 more crisp, brandable names closely matching the vibe, roots, and sound of our liked favorites: ${likedCandidates.map((c) => c.name).join(', ')}.`
-                        : 'Generate 12 distinctive, crisp brandable names for this concept.',
-                    generateCount: 12,
+                        ? `Generate ${targetCount} more crisp, brandable names closely matching the vibe, roots, and sound of our liked favorites: ${likedCandidates.map((c) => c.name).join(', ')}.`
+                        : `Generate ${targetCount} distinctive, crisp brandable names for this concept.`,
+                    generateCount: targetCount,
                     maxLetters: chatMaxLetters,
-                    userLabel: likedCandidates.length > 0 ? '✨ Generate 12 more like ★ Liked' : '✨ Generate 12 fresh ideas',
-                  })
-                }
+                    userLabel: likedCandidates.length > 0 ? `✨ Generate ${targetCount} more like ★ Liked` : `✨ Generate ${targetCount} fresh ideas`,
+                  });
+                }}
                 className="rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1 text-[11px] font-semibold text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-50"
               >
                 ✨ Generate Similar
@@ -1684,12 +1695,31 @@ export default function NamespaceOracleWorkspace({
                   handleConverseOrSuggest({
                     message: `Compare and critique our liked shortlist (${likedCandidates.map((c) => c.name).join(', ')}). Which stand out most for memorability, pronunciation, and domain strength?`,
                     generateCount: 0,
+                    includeBruteforce2to5: false,
                     userLabel: '⚖️ Critique ★ Liked shortlist',
                   })
                 }
                 className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
               >
                 ⚖️ Critique Shortlist
+              </button>
+              <button
+                type="button"
+                disabled={conversing}
+                onClick={() =>
+                  handleConverseOrSuggest({
+                    message: '',
+                    generateCount: 0,
+                    includeBruteforce2to5: true,
+                    bfCount: bruteforceCount,
+                    bfPronounceable: bruteforcePronounceable,
+                    userLabel: `⚡ Brute-Force 2–5L .${(finalRun?.tlds || tlds)[0] || 'com'} domains`,
+                  })
+                }
+                className="rounded-lg border border-fuchsia-500/40 bg-fuchsia-500/15 px-2.5 py-1 text-[11px] font-semibold text-fuchsia-200 hover:bg-fuchsia-500/25 disabled:opacity-50"
+                title="Run C++17 BruteForceDomainSearch for available 2–5 letter domains and append them to the table"
+              >
+                ⚡ Brute-Force 2–5L Domains
               </button>
             </div>
           </div>
@@ -1834,6 +1864,10 @@ export default function NamespaceOracleWorkspace({
               <option value={8}>+8 Names</option>
               <option value={12}>+12 Names</option>
               <option value={20}>+20 Names</option>
+              <option value={50}>+50 Names</option>
+              <option value={100}>+100 Names</option>
+              <option value={200}>+200 Names</option>
+              <option value={333}>+333 Names</option>
             </select>
             <select
               value={chatMaxLetters}
@@ -1855,6 +1889,39 @@ export default function NamespaceOracleWorkspace({
               {conversing ? 'Working...' : 'Ask Oracle ✨'}
             </button>
           </form>
+          <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-300">
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={autoBruteforce2to5}
+                onChange={(e) => setAutoBruteforce2to5(e.target.checked)}
+                className="accent-fuchsia-500"
+              />
+              <span>+ Auto-add 2–5L Brute-Force domains (C++17)</span>
+            </label>
+            {autoBruteforce2to5 && (
+              <>
+                <label className="flex items-center gap-1.5 cursor-pointer text-slate-400">
+                  <input
+                    type="checkbox"
+                    checked={bruteforcePronounceable}
+                    onChange={(e) => setBruteforcePronounceable(e.target.checked)}
+                    className="accent-emerald-500"
+                  />
+                  <span>Pronounceable</span>
+                </label>
+                <select
+                  value={bruteforceCount}
+                  onChange={(e) => setBruteforceCount(Number(e.target.value))}
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-0.5 text-[11px] text-slate-200"
+                >
+                  <option value={10}>Up to 10</option>
+                  <option value={20}>Up to 20</option>
+                  <option value={40}>Up to 40</option>
+                </select>
+              </>
+            )}
+          </div>
         </div>
       )}
 

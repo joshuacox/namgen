@@ -1,7 +1,7 @@
 MAKEFLAGS += -j$(shell nproc 2>/dev/null || echo 4)
 
 CXX ?= g++
-CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra -Isrc -fPIC
+CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra -Isrc -fPIC -pthread
 SRCS := $(wildcard src/*.cpp)
 OBJS := $(SRCS:src/%.cpp=build/%.o)
 TARGET := namgen

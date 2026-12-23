@@ -8,7 +8,7 @@ import {
   deleteOracleRun,
   MASKED_SECRET,
 } from '../../../lib/localStore';
-import { oraclePoolCpp, blendCpp } from '../../../lib/cppNamgen';
+import { oraclePoolCpp, blendCpp, bruteforceDomainsCpp } from '../../../lib/cppNamgen';
 import { chatCompletion, extractJsonPayload } from '../../../lib/ollamaClient';
 import { createSseStream } from '../../../lib/sse';
 
@@ -155,8 +155,14 @@ export async function POST(request) {
         const rawManual = Array.isArray(body.manualSuggestions)
           ? body.manualSuggestions.join('\n')
           : String(body.manualSuggestions || '');
-        const generateCount = Math.max(0, Math.min(40, Number(body.generateCount ?? 12)));
+        const generateCount = Math.max(0, Math.min(333, Number(body.generateCount ?? 12)));
         const maxLetters = Number(body.maxLetters) > 0 ? Number(body.maxLetters) : 0;
+        const includeBruteforce2to5 = Boolean(body.includeBruteforce2to5);
+        const bruteforceCount = Math.max(1, Math.min(100, Number(body.bruteforceCount) || 20));
+        const bruteforceMinLen = Math.max(2, Math.min(5, Number(body.bruteforceMinLen) || 2));
+        const bruteforceMaxLen = Math.max(bruteforceMinLen, Math.min(5, Number(body.bruteforceMaxLen) || 5));
+        const bruteforceMaxProbes = Math.max(50, Math.min(5000, Number(body.bruteforceMaxProbes) || 600));
+        const bruteforcePronounceable = body.bruteforcePronounceable !== false;
         const pitch = String(body.pitch || '').trim();
         const keywords = Array.isArray(body.keywords)
           ? body.keywords
@@ -204,10 +210,12 @@ export async function POST(request) {
         let fallbackUsed = false;
 
         // Case A: Direct manual suggestion verification only
-        if (manualParsed.length > 0 && generateCount === 0 && !message) {
+        if (manualParsed.length > 0 && generateCount === 0 && !message && !includeBruteforce2to5) {
           assistantReply = rawPool.length > 0
             ? `Added and running live namespace checks on ${rawPool.length} custom suggestion(s) from ${author}.`
             : `All of those suggestions are already in the table (skipped duplicates).`;
+        } else if (includeBruteforce2to5 && generateCount === 0 && !message) {
+          assistantReply = '';
         } else {
           // Case B: Conversational AI Co-Pilot + similar name synthesis
           send('phase', {
@@ -415,6 +423,53 @@ export async function POST(request) {
               ? `Here are ${rawPool.length} new verified candidate(s) riffing on your shortlist.`
               : 'No new unique candidates matched those constraints. Try widening the letter limit or liking a few more names.';
           }
+        }
+
+        // 1.5 Optional C++17 2-5L Brute-Force Domain Search
+        let bfAddedCount = 0;
+        if (includeBruteforce2to5 && !signal.aborted) {
+          const bfTld = String(body.bruteforceTld || tlds[0] || 'com').toLowerCase().replace(/^\.+/, '') || 'com';
+          send('phase', {
+            phase: 'bruteforce',
+            message: `C++17 brute-forcing available ${bruteforceMinLen}–${bruteforceMaxLen} letter .${bfTld} domains...`,
+          });
+          const bfRes = await bruteforceDomainsCpp({
+            minLen: bruteforceMinLen,
+            maxLen: bruteforceMaxLen,
+            tld: bfTld,
+            count: bruteforceCount,
+            maxProbes: bruteforceMaxProbes,
+            pronounceable: bruteforcePronounceable,
+            random: true,
+            preferCpp: savedSettings.preferCppBinary,
+          });
+          for (const c of bfRes.candidates || []) {
+            const clean = String(c.slug || c.name || '').replace(/[^a-zA-Z0-9]/g, '');
+            const slug = nameChecker.toSlug(clean);
+            if (!slug || seenSlugs.has(slug)) continue;
+            seenSlugs.add(slug);
+            bfAddedCount++;
+            const display = clean.charAt(0).toUpperCase() + clean.slice(1);
+            const meta = {
+              archetype: '2–5L Brute-Force',
+              rationale: `Found open .${bfTld} via C++17 2–5L brute-force (${bfRes.engine})`,
+              note: `2–5L .${bfTld} brute-force`,
+              reaction: null,
+              source: bfRes.engine,
+            };
+            metaBySlug.set(slug, meta);
+            rawPool.push({
+              name: display,
+              slug,
+              syllables: c.syllables || nameChecker.countSyllables(clean),
+              sigil: c.sigil || nameChecker.pronunciationSigil(clean),
+              ...meta,
+            });
+          }
+          const bfNote = bfAddedCount > 0
+            ? `Added ${bfAddedCount} discovered ${bruteforceMinLen}–${bruteforceMaxLen} letter .${bfTld} domain(s) via C++17 brute-force.`
+            : `Brute-force probe scanned ${bruteforceMaxProbes} .${bfTld} candidates (${bruteforceMinLen}–${bruteforceMaxLen}L) and found no additional open names in this pass.`;
+          assistantReply = assistantReply ? `${assistantReply}\n\n${bfNote}` : bfNote;
         }
 
         // 2. Live namespace verification for new pool

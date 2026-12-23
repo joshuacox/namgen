@@ -19,6 +19,7 @@
 #include "linguistics.h"
 #include "lore.h"
 #include "http_server.h"
+#include "domain_bruteforce.h"
 
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
 #include <unistd.h>
@@ -269,6 +270,19 @@ struct CommandLineOptions {
     std::vector<std::string> oracleArchetypes;
     bool colorSet = false;
     std::string colorMode = "auto";
+    bool bruteforceDomainsMode = false;
+    std::string bfTld = "com";
+    int bfThreads = 8;
+    int bfThrottle = 0;
+    int bfSleepMs = 0;
+    std::size_t bfMaxProbes = 0;
+    bool bfPronounceable = false;
+    bool bfRandom = false;
+    bool bfIncludeHyphens = false;
+    bool bfSkipWhois = false;
+    bool bfVerbose = false;
+    std::string bfStartFrom;
+    std::string bfLogFile;
 };
 
 inline std::vector<std::string> splitTokenList(const std::string& raw) {
@@ -798,6 +812,60 @@ int main(int argc, char* argv[]) {
             ++i;
             opts.findSet = true;
             opts.findQuery = argv[i];
+        } else if (arg == "--bruteforce-domains" || arg == "--bruteforce" || arg == "--domain-search") {
+            opts.bruteforceDomainsMode = true;
+        } else if (arg == "--startingNumber") {
+            if (i + 1 >= argc) { std::cerr << "Error: --startingNumber requires an integer.\n"; return 1; }
+            ++i;
+            opts.minLenSet = true;
+            opts.minLen = static_cast<std::size_t>(std::stoul(argv[i]));
+        } else if (arg == "--finishingNumber") {
+            if (i + 1 >= argc) { std::cerr << "Error: --finishingNumber requires an integer.\n"; return 1; }
+            ++i;
+            opts.maxLenSet = true;
+            opts.maxLen = static_cast<std::size_t>(std::stoul(argv[i]));
+        } else if (arg == "--tld") {
+            if (i + 1 >= argc) { std::cerr << "Error: --tld requires a TLD string.\n"; return 1; }
+            ++i;
+            opts.bfTld = argv[i];
+        } else if (arg == "--threads" || arg == "--forks") {
+            if (i + 1 >= argc) { std::cerr << "Error: " << arg << " requires an integer.\n"; return 1; }
+            ++i;
+            opts.bfThreads = std::stoi(argv[i]);
+        } else if (arg == "--throttle") {
+            if (i + 1 >= argc) { std::cerr << "Error: --throttle requires an integer.\n"; return 1; }
+            ++i;
+            opts.bfThrottle = std::stoi(argv[i]);
+        } else if (arg == "--sleepthrottle") {
+            if (i + 1 >= argc) { std::cerr << "Error: --sleepthrottle requires seconds.\n"; return 1; }
+            ++i;
+            opts.bfSleepMs = std::stoi(argv[i]) * 1000;
+        } else if (arg == "--sleep-ms") {
+            if (i + 1 >= argc) { std::cerr << "Error: --sleep-ms requires milliseconds.\n"; return 1; }
+            ++i;
+            opts.bfSleepMs = std::stoi(argv[i]);
+        } else if (arg == "--max-probes") {
+            if (i + 1 >= argc) { std::cerr << "Error: --max-probes requires an integer.\n"; return 1; }
+            ++i;
+            opts.bfMaxProbes = static_cast<std::size_t>(std::stoul(argv[i]));
+        } else if (arg == "--pronounceable") {
+            opts.bfPronounceable = true;
+        } else if (arg == "--random") {
+            opts.bfRandom = true;
+        } else if (arg == "--include-hyphens") {
+            opts.bfIncludeHyphens = true;
+        } else if (arg == "--skip-whois") {
+            opts.bfSkipWhois = true;
+        } else if (arg == "--domlog") {
+            if (i + 1 >= argc) { std::cerr << "Error: --domlog requires a file path.\n"; return 1; }
+            ++i;
+            opts.bfLogFile = argv[i];
+        } else if (arg == "--start-from") {
+            if (i + 1 >= argc) { std::cerr << "Error: --start-from requires a label.\n"; return 1; }
+            ++i;
+            opts.bfStartFrom = argv[i];
+        } else if (arg == "--verbose" || arg == "-v") {
+            opts.bfVerbose = true;
         } else if (arg == "--serve") {
             opts.serveMode = true;
             if (i + 1 < argc && argv[i + 1][0] != '-') {
@@ -853,6 +921,21 @@ int main(int argc, char* argv[]) {
             std::cout << "  --compose GEN1,GEN2      Compose multiple generators together\n";
             std::cout << "  --template STRING        Template for composition (default: \"{1} of {2}\")\n";
             std::cout << "  --serve [ADDR:PORT]      Run embedded zero-dependency HTTP REST daemon (default: 127.0.0.1:8080)\n";
+            std::cout << "  --bruteforce-domains     Brute-force available domains (default: 2-5 letter .com)\n";
+            std::cout << "  --tld TLD                Target TLD for --bruteforce-domains (default: com)\n";
+            std::cout << "  --startingNumber NUM     Alias for --min-len (BruteForceDomainSearch compat)\n";
+            std::cout << "  --finishingNumber NUM    Alias for --max-len (BruteForceDomainSearch compat)\n";
+            std::cout << "  --threads, --forks NUM   Concurrent DNS/WHOIS worker threads (default: 8)\n";
+            std::cout << "  --throttle NUM           Sleep after NUM probes per worker\n";
+            std::cout << "  --sleepthrottle SEC      Seconds to sleep on throttle (or --sleep-ms MS)\n";
+            std::cout << "  --max-probes NUM         Stop after probing NUM candidates\n";
+            std::cout << "  --pronounceable          Prefer pronounceable vowel/consonant labels\n";
+            std::cout << "  --random                 Randomly sample labels instead of sequential scan\n";
+            std::cout << "  --include-hyphens        Allow hyphens in middle of labels\n";
+            std::cout << "  --skip-whois             Fast DNS-only check (skip TCP port 43 WHOIS confirm)\n";
+            std::cout << "  --domlog FILE            Append confirmed available domains to FILE\n";
+            std::cout << "  --start-from LABEL       Resume sequential scan from LABEL\n";
+            std::cout << "  -v, --verbose            Print available hits to stderr as found\n";
             std::cout << "  -                        Stream stdin line-by-line through casing/formatting pipeline\n";
             std::cout << "  --color[=WHEN]           Colorize output (auto, always, never; default: auto)\n";
             std::cout << "  -i, --interactive        Launch interactive terminal explorer UI\n";
@@ -941,6 +1024,59 @@ int main(int argc, char* argv[]) {
     // Embedded HTTP daemon mode
     if (opts.serveMode) {
         return namgen::runHttpServer(opts.serveAddress, opts.servePort);
+    }
+
+    // Brute-force domain search mode (port of BruteForceDomainSearch)
+    if (opts.bruteforceDomainsMode) {
+        namgen::BruteforceOptions bfOpts;
+        bfOpts.minLen = opts.minLenSet ? static_cast<int>(opts.minLen) : 2;
+        bfOpts.maxLen = opts.maxLenSet ? static_cast<int>(opts.maxLen) : 5;
+        bfOpts.tld = opts.bfTld;
+        bfOpts.maxResults = optCountSet ? counto : 0;
+        bfOpts.maxProbes = opts.bfMaxProbes;
+        bfOpts.threads = opts.bfThreads;
+        bfOpts.throttle = opts.bfThrottle;
+        bfOpts.sleepMs = opts.bfSleepMs;
+        bfOpts.includeHyphens = opts.bfIncludeHyphens;
+        bfOpts.pronounceableOnly = opts.bfPronounceable;
+        bfOpts.randomSample = opts.bfRandom;
+        bfOpts.skipWhois = opts.bfSkipWhois;
+        bfOpts.verbose = opts.bfVerbose;
+        bfOpts.startFrom = opts.bfStartFrom;
+        bfOpts.logFile = opts.bfLogFile;
+
+        auto hits = namgen::bruteforceDomains(bfOpts, rng);
+
+        if (opts.format == OutputFormat::JsonRich) {
+            std::cout << "[\n";
+            for (std::size_t i = 0; i < hits.size(); ++i) {
+                const auto& h = hits[i];
+                std::string cap = h.label;
+                if (!cap.empty()) cap[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(cap[0])));
+                int syl = Linguistics::countSyllables(h.label);
+                std::string sigil = Linguistics::pronunciationSigil(h.label);
+                std::cout << "  {\"name\":\"" << escapeJson(cap)
+                          << "\",\"domain\":\"" << escapeJson(h.domain)
+                          << "\",\"tld\":\"" << escapeJson(h.tld)
+                          << "\",\"letters\":" << h.label.size()
+                          << ",\"archetype\":\"2-5L Brute-Force\""
+                          << ",\"syllables\":" << syl
+                          << ",\"sigil\":\"" << escapeJson(sigil)
+                          << "\",\"slug\":\"" << escapeJson(h.label) << "\"}";
+                if (i + 1 < hits.size()) std::cout << ",";
+                std::cout << "\n";
+            }
+            std::cout << "]\n";
+            return 0;
+        }
+
+        std::vector<std::string> results;
+        results.reserve(hits.size());
+        for (const auto& h : hits) {
+            results.push_back(h.domain);
+        }
+        emitOutput(results, opts, optDebug, fs::path(), fs::path(), fs::path(), fs::path(), "");
+        return 0;
     }
 
     // Stdin stream processing mode

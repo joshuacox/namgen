@@ -4,6 +4,7 @@ project(namgen)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+find_package(Threads REQUIRED)
 file(GLOB GENERATOR_SOURCES CONFIGURE_DEPENDS "src/*_lib.cpp")
 
 add_executable(namgen
@@ -14,11 +15,13 @@ add_executable(namgen
     src/linguistics.cpp
     src/lore.cpp
     src/http_server.cpp
+    src/domain_bruteforce.cpp
     src/libnamgen.cpp
     ${GENERATOR_SOURCES}
 )
 
 target_include_directories(namgen PRIVATE src)
+target_link_libraries(namgen PRIVATE Threads::Threads)
 
 add_library(libnamgen SHARED
     src/generator_registry.cpp

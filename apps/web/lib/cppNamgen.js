@@ -381,10 +381,91 @@ async function oraclePoolCpp(options = {}) {
   return { engine: 'js-fallback', candidates };
 }
 
+async function bruteforceDomainsCpp(options = {}) {
+  const {
+    minLen = 2,
+    maxLen = 5,
+    tld = 'com',
+    count = 20,
+    maxProbes = 600,
+    threads = 8,
+    pronounceable = true,
+    random = true,
+    skipWhois = false,
+    seed,
+    preferCpp = true,
+  } = options;
+
+  const cleanTld = String(tld || 'com').toLowerCase().replace(/^\.+/, '') || 'com';
+  const safeMin = Math.max(1, Math.min(12, Number(minLen) || 2));
+  const safeMax = Math.max(safeMin, Math.min(12, Number(maxLen) || 5));
+  const safeCount = Math.max(1, Math.min(200, Number(count) || 20));
+  const safeProbes = Math.max(10, Math.min(50000, Number(maxProbes) || 600));
+  const safeThreads = Math.max(1, Math.min(32, Number(threads) || 8));
+
+  if (preferCpp && resolveRepoAndBinary().available) {
+    try {
+      const args = [
+        '--bruteforce-domains',
+        '--min-len', String(safeMin),
+        '--max-len', String(safeMax),
+        '--tld', cleanTld,
+        '-c', String(safeCount),
+        '--max-probes', String(safeProbes),
+        '--threads', String(safeThreads),
+        '--json-rich',
+      ];
+      if (random) args.push('--random');
+      if (pronounceable) args.push('--pronounceable');
+      if (skipWhois) args.push('--skip-whois');
+      if (seed !== undefined && seed !== '' && seed !== null) {
+        args.push('--seed', String(Math.floor(Number(seed)) || 1));
+      }
+      const stdout = await execNamgen(args, 45000);
+      const parsed = JSON.parse(stdout);
+      if (Array.isArray(parsed)) {
+        return { engine: 'cpp17', tld: cleanTld, candidates: parsed };
+      }
+    } catch {}
+  }
+
+  // JS fallback: sample short 2-5L pronounceable labels
+  const vowels = 'aeiou';
+  const cons = 'bcdfghjklmnprstvwxz';
+  const candidates = [];
+  const seen = new Set();
+  for (let i = 0; candidates.length < Math.min(safeCount, 20) && i < safeCount * 10; i++) {
+    const len = safeMin + Math.floor(Math.random() * (safeMax - safeMin + 1));
+    let label = '';
+    let nextVowel = Math.random() < 0.5;
+    for (let j = 0; j < len; j++) {
+      label += nextVowel
+        ? vowels[Math.floor(Math.random() * vowels.length)]
+        : cons[Math.floor(Math.random() * cons.length)];
+      nextVowel = !nextVowel;
+    }
+    if (seen.has(label)) continue;
+    seen.add(label);
+    const cap = label.charAt(0).toUpperCase() + label.slice(1);
+    candidates.push({
+      name: cap,
+      domain: `${label}.${cleanTld}`,
+      tld: cleanTld,
+      letters: label.length,
+      archetype: '2-5L Brute-Force',
+      syllables: nameChecker.countSyllables(label),
+      sigil: nameChecker.pronunciationSigil(label),
+      slug: label,
+    });
+  }
+  return { engine: 'js-fallback', tld: cleanTld, candidates };
+}
+
 module.exports = {
   getCppEngineStatus,
   rollCpp,
   markovCpp,
   blendCpp,
   oraclePoolCpp,
+  bruteforceDomainsCpp,
 };
